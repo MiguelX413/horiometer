@@ -3,11 +3,38 @@ A monitor for AI usage limits, written in Rust.
 
 ## Usage
 ```sh
-cargo run --release -p horiometer
+cargo install --path crates/horiometer
+horiometer
 ```
 
 Accounts refresh every five minutes, or when you press `r`. If a refresh fails, the
 last values stay on screen and are marked as stale.
+
+`horiometer --once` prints the limits and exits:
+
+```console
+$ horiometer --once
+ChatGPT  5-hour  100%  resets in 1h 11m
+ChatGPT  weekly   31%  resets in 6d 15h
+Claude   5-hour   28%  resets in 2h 44m
+Claude   weekly    3%  resets in 1d 8h
+```
+
+Every run asks the providers again, so give `watch` a long interval, such as
+`watch -n 300 horiometer --once`.
+
+`horiometer --tsv` does the same for scripts. It separates the account, limit,
+percent used, and reset time with tabs. The reset time is in Unix seconds, or empty
+if the provider gave none.
+
+```sh
+horiometer --tsv | while IFS=$'\t' read -r account limit used resets_at; do
+    echo "$account has used $used% of its $limit limit"
+done
+```
+
+If an account cannot be read, both print its error to standard error, still print
+the other accounts, and exit with status 1.
 
 ## Configuration
 Without a configuration file, horiometer watches the default logins of the

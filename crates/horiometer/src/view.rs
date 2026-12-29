@@ -34,7 +34,7 @@ fn account_lines(account: &Account, now: Timestamp) -> Vec<Line<'_>> {
     if account.is_refreshing() {
         status.push('…');
     }
-    let status = if account.has_failed() {
+    let status = if account.error().is_some() {
         status.yellow()
     } else {
         status.dim()
@@ -50,7 +50,7 @@ fn account_lines(account: &Account, now: Timestamp) -> Vec<Line<'_>> {
     let mut lines = vec![Line::from(account.name().bold()), Line::from(status)];
     lines.extend(limits.iter().map(|limit| {
         let line = limit_line(limit, label_width, now);
-        if account.has_failed() {
+        if account.error().is_some() {
             line.dim()
         } else {
             line

@@ -60,6 +60,13 @@ impl Monitor {
         }
     }
 
+    /// Blocks until every reading in progress has finished.
+    pub fn wait(&mut self) {
+        for account in &mut self.accounts {
+            account.wait(self.refresh_interval);
+        }
+    }
+
     /// Reads every account now, except those already being read.
     pub fn refresh(&mut self) {
         self.accounts.iter_mut().for_each(Account::refresh);
@@ -118,18 +125,30 @@ impl Account {
 
     fn update(&mut self, now: Timestamp, refresh_interval: SignedDuration) {
         if let Ok(result) = self.results.try_recv() {
-            self.refreshing = false;
-            self.next_refresh = now + refresh_interval;
-            match result {
-                Ok(reading) => {
-                    self.reading = Some(reading);
-                    self.error = None;
-                }
-                Err(error) => self.error = Some(error),
-            }
+            self.finish(result, now + refresh_interval);
         }
         if now >= self.next_refresh {
             self.refresh();
+        }
+    }
+
+    fn wait(&mut self, refresh_interval: SignedDuration) {
+        if self.refreshing
+            && let Ok(result) = self.results.recv()
+        {
+            self.finish(result, Timestamp::now() + refresh_interval);
+        }
+    }
+
+    fn finish(&mut self, result: Result<Reading, ReadError>, next_refresh: Timestamp) {
+        self.refreshing = false;
+        self.next_refresh = next_refresh;
+        match result {
+            Ok(reading) => {
+                self.reading = Some(reading);
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
         }
     }
 
@@ -155,12 +174,12 @@ impl Account {
         self.refreshing
     }
 
-    /// Whether the last attempt to read the account failed.
+    /// Why the last attempt to read the account failed, if it did.
     ///
     /// Any [`limits`](Self::limits) are then left over from an earlier reading.
     #[must_use]
-    pub fn has_failed(&self) -> bool {
-        self.error.is_some()
+    pub fn error(&self) -> Option<&ReadError> {
+        self.error.as_ref()
     }
 
     /// Describes the age of the reading and the last error, such as
@@ -259,7 +278,7 @@ mod tests {
         let account = &fixture.account;
         let later = account.reading.as_ref().unwrap().taken_at + SignedDuration::from_mins(7);
         assert_eq!(account.limits(), limits());
-        assert!(account.has_failed());
+        assert!(account.error().is_some());
         assert_eq!(account.status(later), "stale, from 7m ago: offline");
     }
 
@@ -271,8 +290,19 @@ mod tests {
 
         fixture.account.refresh();
         fixture.answer(Ok(limits()), Timestamp::now());
-        assert!(!fixture.account.has_failed());
+        assert!(fixture.account.error().is_none());
         assert_eq!(fixture.account.limits(), limits());
+    }
+
+    #[test]
+    fn waits_for_a_reading_in_progress() {
+        let mut fixture = Fixture::new();
+        fixture.answers.send(Ok(limits())).unwrap();
+        fixture.account.wait(INTERVAL);
+        assert_eq!(fixture.account.limits(), limits());
+
+        // Returns at once when there is nothing to wait for.
+        fixture.account.wait(INTERVAL);
     }
 
     #[test]

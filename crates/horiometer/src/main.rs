@@ -1,9 +1,11 @@
 //! Terminal monitor for AI usage limits.
 
+mod print;
 mod view;
 
-use std::{io, time::Duration};
+use std::{io, process::ExitCode, time::Duration};
 
+use clap::Parser;
 use horiometer_core::{Config, Monitor};
 use jiff::Timestamp;
 use ratatui::{
@@ -14,11 +16,50 @@ use ratatui::{
 /// How long to wait for a key before redrawing.
 const TICK: Duration = Duration::from_millis(250);
 
-fn main() -> anyhow::Result<()> {
+/// Shows how much of your AI usage limits is spent and when they reset.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Print the limits once and exit
+    #[arg(long)]
+    once: bool,
+
+    /// Like --once, but with tab-separated fields for scripts: account, limit,
+    /// percent used, and reset time in Unix seconds (empty if unknown)
+    #[arg(long)]
+    tsv: bool,
+}
+
+fn main() -> anyhow::Result<ExitCode> {
+    let args = Args::parse();
     let config = Config::load()?;
-    let monitor = Monitor::start(&config, || {});
-    ratatui::run(|terminal| run(terminal, monitor))?;
-    Ok(())
+    let mut monitor = Monitor::start(&config, || {});
+
+    if !(args.once || args.tsv) {
+        ratatui::run(|terminal| run(terminal, monitor))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    monitor.wait();
+    let limits = print::limits(monitor.accounts());
+    if args.tsv {
+        print::tsv(io::stdout().lock(), &limits)?;
+    } else {
+        print::table(io::stdout().lock(), &limits, Timestamp::now())?;
+    }
+    Ok(report_errors(&monitor))
+}
+
+/// Prints the error of each account that could not be read.
+fn report_errors(monitor: &Monitor) -> ExitCode {
+    let mut exit_code = ExitCode::SUCCESS;
+    for account in monitor.accounts() {
+        if let Some(error) = account.error() {
+            eprintln!("{}: {error}", account.name());
+            exit_code = ExitCode::FAILURE;
+        }
+    }
+    exit_code
 }
 
 fn run(terminal: &mut DefaultTerminal, mut monitor: Monitor) -> io::Result<()> {

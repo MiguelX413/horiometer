@@ -6,15 +6,15 @@ mod view;
 use std::{io, process::ExitCode, time::Duration};
 
 use clap::Parser;
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers};
 use horiometer_core::{Config, Monitor};
 use jiff::Timestamp;
-use ratatui::{
-    DefaultTerminal,
-    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
-};
+use ratatui::DefaultTerminal;
+use tokio::{select, time};
+use tokio_stream::StreamExt;
 
-/// How long to wait for a key before redrawing.
-const TICK: Duration = Duration::from_millis(250);
+/// How often to redraw the countdowns.
+const TICK: Duration = Duration::from_secs(1);
 
 /// Shows how much of your AI usage limits is spent and when they reset.
 #[derive(Parser)]
@@ -30,17 +30,20 @@ struct Args {
     tsv: bool,
 }
 
-fn main() -> anyhow::Result<ExitCode> {
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> anyhow::Result<ExitCode> {
     let args = Args::parse();
     let config = Config::load()?;
-    let mut monitor = Monitor::start(&config, || {});
+    let mut monitor = Monitor::start(&config);
 
     if !(args.once || args.tsv) {
-        ratatui::run(|terminal| run(terminal, monitor))?;
+        let result = run(ratatui::init(), monitor).await;
+        ratatui::restore();
+        result?;
         return Ok(ExitCode::SUCCESS);
     }
 
-    monitor.wait();
+    monitor.wait().await;
     let limits = print::limits(monitor.accounts());
     if args.tsv {
         print::tsv(io::stdout().lock(), &limits)?;
@@ -62,26 +65,29 @@ fn report_errors(monitor: &Monitor) -> ExitCode {
     exit_code
 }
 
-fn run(terminal: &mut DefaultTerminal, mut monitor: Monitor) -> io::Result<()> {
+async fn run(mut terminal: DefaultTerminal, mut monitor: Monitor) -> io::Result<()> {
+    let mut events = EventStream::new();
     let mut scroll = 0;
     loop {
-        let now = Timestamp::now();
-        monitor.update(now);
-        terminal.draw(|frame| view::draw(frame, monitor.accounts(), &mut scroll, now))?;
+        terminal.draw(|frame| {
+            view::draw(frame, monitor.accounts(), &mut scroll, Timestamp::now());
+        })?;
 
-        if !event::poll(TICK)? {
-            continue;
-        }
-        if let Event::Key(key) = event::read()?
-            && key.is_press()
-        {
-            match key.code {
+        let event = select! {
+            event = events.next() => event,
+            () = monitor.update() => continue,
+            () = time::sleep(TICK) => continue,
+        };
+        match event.transpose()? {
+            Some(Event::Key(key)) if key.is_press() => match key.code {
                 _ if is_quit(key) => return Ok(()),
                 KeyCode::Char('r') => monitor.refresh(),
                 KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
                 KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
                 _ => {}
-            }
+            },
+            Some(_) => {}
+            None => return Ok(()),
         }
     }
 }

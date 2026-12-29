@@ -1,14 +1,13 @@
 //! Exchanges JSON messages, one per line, with a command-line tool.
 
-use std::{
-    io::{BufRead, BufReader, Write},
-    process::{Child, Command, Stdio},
-    sync::mpsc::{self, RecvTimeoutError},
-    thread,
-    time::{Duration, Instant},
-};
+use std::{process::Stdio, time::Duration};
 
 use serde_json::Value;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    process::Command,
+    time,
+};
 
 use crate::source::ReadError;
 
@@ -19,13 +18,17 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runs `command`, sends it `requests`, and returns the first message for which
 /// `is_answer` is true.
-pub fn ask(
+pub async fn ask(
     mut command: Command,
     requests: &[Value],
     timeout: Duration,
     is_answer: impl Fn(&Value) -> bool,
 ) -> Result<Value, ReadError> {
-    let program = command.get_program().to_string_lossy().into_owned();
+    let program = command
+        .as_std()
+        .get_program()
+        .to_string_lossy()
+        .into_owned();
     hide_console(&mut command);
     let mut child = command
         .stdin(Stdio::piped())
@@ -38,58 +41,45 @@ pub fn ask(
         })?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
+    let mut lines = BufReader::new(stdout).lines();
 
-    let (sender, messages) = mpsc::channel();
-    thread::spawn(move || {
-        BufReader::new(stdout)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|line| serde_json::from_str(&line).ok())
-            .try_for_each(|message: Value| sender.send(message))
-    });
-
-    // A failed write means the tool has stopped, which also ends `messages`.
-    let _ = requests
-        .iter()
-        .try_for_each(|request| writeln!(stdin, "{request}"));
-
-    let deadline = Instant::now() + timeout;
-    let answer = loop {
-        let time_left = deadline.saturating_duration_since(Instant::now());
-        match messages.recv_timeout(time_left) {
-            Ok(message) if is_answer(&message) => break Ok(message),
-            Ok(_) => {}
-            Err(RecvTimeoutError::Timeout) => break Err(ReadError::TimedOut { program, timeout }),
-            Err(RecvTimeoutError::Disconnected) => break Err(ReadError::Stopped { program }),
+    let exchange = async {
+        for request in requests {
+            let line = format!("{request}\n");
+            stdin.write_all(line.as_bytes()).await.ok()?;
         }
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(message) = serde_json::from_str(&line)
+                && is_answer(&message)
+            {
+                return Some(message);
+            }
+        }
+        None
+    };
+    let answer = match time::timeout(timeout, exchange).await {
+        Ok(Some(message)) => Ok(message),
+        Ok(None) => Err(ReadError::Stopped { program }),
+        Err(_) => Err(ReadError::TimedOut { program, timeout }),
     };
 
+    // Closing its input asks the tool to exit. Killing it right away could
+    // interrupt it while it saves a renewed login.
     drop(stdin);
-    stop(child);
-    answer
-}
-
-/// Waits for a tool to exit, and kills it only if it takes too long.
-///
-/// Killing it right away could interrupt it while it saves a renewed login.
-fn stop(mut child: Child) {
-    let deadline = Instant::now() + EXIT_TIMEOUT;
-    while Instant::now() < deadline {
-        if !matches!(child.try_wait(), Ok(None)) {
-            return;
-        }
-        thread::sleep(Duration::from_millis(20));
+    let exit = async {
+        while let Ok(Some(_)) = lines.next_line().await {}
+        child.wait().await
+    };
+    if time::timeout(EXIT_TIMEOUT, exit).await.is_err() {
+        // Fails only if the tool has already exited.
+        let _ = child.kill().await;
     }
-    // Both calls fail only if the tool has already exited.
-    let _ = child.kill();
-    let _ = child.wait();
+    answer
 }
 
 /// Keeps Windows from opening a console window for each tool the GUI runs.
 #[cfg(windows)]
 fn hide_console(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
@@ -101,10 +91,10 @@ fn hide_console(_: &mut Command) {}
 mod tests {
     use super::*;
 
-    #[test]
-    fn reports_a_missing_program() {
+    #[tokio::test]
+    async fn reports_a_missing_program() {
         let command = Command::new("horiometer-no-such-program");
-        let error = ask(command, &[], TIMEOUT, |_| true).unwrap_err();
+        let error = ask(command, &[], TIMEOUT, |_| true).await.unwrap_err();
         assert!(matches!(error, ReadError::Spawn { .. }));
     }
 
@@ -120,29 +110,29 @@ mod tests {
             command
         }
 
-        #[test]
-        fn skips_other_output() {
+        #[tokio::test]
+        async fn skips_other_output() {
             let command = sh(r#"read -r request; echo starting; echo '{"id":0}'; echo "$request""#);
             let request = json!({"id": 1});
-            let answer = ask(
-                command,
-                std::slice::from_ref(&request),
-                TIMEOUT,
-                |message| message["id"] == 1,
-            );
+            let is_answer = |message: &Value| message["id"] == 1;
+            let answer = ask(command, std::slice::from_ref(&request), TIMEOUT, is_answer).await;
             assert_eq!(answer.unwrap(), request);
         }
 
-        #[test]
-        fn reports_an_early_exit() {
-            let error = ask(sh("exit 1"), &[json!({})], TIMEOUT, |_| true).unwrap_err();
+        #[tokio::test]
+        async fn reports_an_early_exit() {
+            let error = ask(sh("exit 1"), &[json!({})], TIMEOUT, |_| true)
+                .await
+                .unwrap_err();
             assert!(matches!(error, ReadError::Stopped { .. }));
         }
 
-        #[test]
-        fn times_out() {
+        #[tokio::test]
+        async fn times_out() {
             let command = sh("cat > /dev/null");
-            let error = ask(command, &[], Duration::from_millis(50), |_| true).unwrap_err();
+            let error = ask(command, &[], Duration::from_millis(50), |_| true)
+                .await
+                .unwrap_err();
             assert!(matches!(error, ReadError::TimedOut { .. }));
         }
     }

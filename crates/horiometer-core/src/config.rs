@@ -2,6 +2,7 @@ use std::{
     fs, io,
     num::NonZeroU16,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use serde::Deserialize;
@@ -88,18 +89,18 @@ impl Default for Config {
 }
 
 impl AccountConfig {
-    pub(crate) fn source(&self) -> Box<dyn Source> {
+    pub(crate) fn source(&self) -> Arc<dyn Source> {
         let command = |default: &str| match &self.command {
             Some(command) => expand_home(command),
             None => default.into(),
         };
         let config_dir = self.config_dir.as_deref().map(expand_home);
         match self.source {
-            SourceKind::ClaudeCli => Box::new(ClaudeCli {
+            SourceKind::ClaudeCli => Arc::new(ClaudeCli {
                 command: command("claude"),
                 config_dir,
             }),
-            SourceKind::CodexCli => Box::new(CodexCli {
+            SourceKind::CodexCli => Arc::new(CodexCli {
                 command: command("codex"),
                 config_dir,
             }),

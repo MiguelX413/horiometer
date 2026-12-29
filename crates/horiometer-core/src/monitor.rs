@@ -1,12 +1,11 @@
-use std::{
-    sync::{
-        Arc,
-        mpsc::{self, Receiver, Sender},
-    },
-    thread,
-};
+use std::{sync::Arc, time::Duration};
 
 use jiff::{SignedDuration, Timestamp};
+use tokio::{
+    select,
+    task::{JoinError, JoinSet},
+    time,
+};
 
 use crate::{
     Config, Limit,
@@ -14,36 +13,44 @@ use crate::{
     source::{ReadError, Source},
 };
 
+/// The index of an account and the result of reading it.
+type IndexedResult = (usize, Result<Reading, ReadError>);
+
 /// Keeps the readings of every configured account up to date.
 ///
-/// Each account is read on its own thread, so a slow one does not delay the
-/// others.
+/// Accounts are read concurrently, so a slow one does not delay the others.
 pub struct Monitor {
     accounts: Vec<Account>,
     refresh_interval: SignedDuration,
+    /// The readings in progress.
+    readings: JoinSet<IndexedResult>,
 }
 
 impl Monitor {
     /// Starts reading every account in `config`.
     ///
-    /// `on_result` runs on a background thread whenever [`Monitor::update`] has
-    /// a new result to collect.
-    pub fn start(config: &Config, on_result: impl Fn() + Send + Sync + 'static) -> Self {
-        let on_result: Arc<dyn Fn() + Send + Sync> = Arc::new(on_result);
-        Self {
-            accounts: config
-                .accounts
-                .iter()
-                .map(|account| {
-                    Account::start(
-                        account.name.clone(),
-                        account.source(),
-                        Arc::clone(&on_result),
-                    )
-                })
-                .collect(),
-            refresh_interval: SignedDuration::from_mins(config.refresh_minutes.get().into()),
-        }
+    /// # Panics
+    ///
+    /// Panics if called outside a Tokio runtime.
+    #[must_use]
+    pub fn start(config: &Config) -> Self {
+        let accounts = config
+            .accounts
+            .iter()
+            .map(|account| Account::new(account.name.clone(), account.source()))
+            .collect();
+        let refresh_interval = SignedDuration::from_mins(config.refresh_minutes.get().into());
+        Self::with_accounts(accounts, refresh_interval)
+    }
+
+    fn with_accounts(accounts: Vec<Account>, refresh_interval: SignedDuration) -> Self {
+        let mut monitor = Self {
+            accounts,
+            refresh_interval,
+            readings: JoinSet::new(),
+        };
+        monitor.refresh();
+        monitor
     }
 
     #[must_use]
@@ -51,36 +58,79 @@ impl Monitor {
         &self.accounts
     }
 
-    /// Collects finished readings and starts those that are due.
-    ///
-    /// Interfaces should call this about once a second.
-    pub fn update(&mut self, now: Timestamp) {
-        for account in &mut self.accounts {
-            account.update(now, self.refresh_interval);
-        }
-    }
-
-    /// Blocks until every reading in progress has finished.
-    pub fn wait(&mut self) {
-        for account in &mut self.accounts {
-            account.wait(self.refresh_interval);
-        }
-    }
-
     /// Reads every account now, except those already being read.
     pub fn refresh(&mut self) {
-        self.accounts.iter_mut().for_each(Account::refresh);
+        self.refresh_due(Timestamp::MAX);
+    }
+
+    /// Waits for the next change: a finished reading, or a new one that is due.
+    ///
+    /// Cancelling this loses nothing. Waiting does not count time while the
+    /// computer sleeps, so call it again at least every few seconds.
+    pub async fn update(&mut self) {
+        let next_refresh = self
+            .accounts
+            .iter()
+            .filter(|account| !account.refreshing)
+            .map(|account| account.next_refresh)
+            .min()
+            .unwrap_or(Timestamp::MAX);
+        let time_left = next_refresh.duration_since(Timestamp::now());
+
+        select! {
+            Some(reading) = self.readings.join_next() => self.finish(reading),
+            () = time::sleep(Duration::try_from(time_left).unwrap_or_default()) => {
+                self.refresh_due(Timestamp::now());
+            }
+        }
+    }
+
+    /// Waits for every reading in progress to finish.
+    pub async fn wait(&mut self) {
+        while let Some(reading) = self.readings.join_next().await {
+            self.finish(reading);
+        }
+    }
+
+    fn refresh_due(&mut self, now: Timestamp) {
+        for (index, account) in self.accounts.iter_mut().enumerate() {
+            if account.refreshing || account.next_refresh > now {
+                continue;
+            }
+            account.refreshing = true;
+            let source = Arc::clone(&account.source);
+            self.readings.spawn(async move {
+                let result = source.read().await.map(|limits| Reading {
+                    limits,
+                    taken_at: Timestamp::now(),
+                });
+                (index, result)
+            });
+        }
+    }
+
+    fn finish(&mut self, reading: Result<IndexedResult, JoinError>) {
+        let (index, result) = reading.expect("readings do not panic");
+        let account = &mut self.accounts[index];
+        account.refreshing = false;
+        account.next_refresh = Timestamp::now() + self.refresh_interval;
+        match result {
+            Ok(reading) => {
+                account.reading = Some(reading);
+                account.error = None;
+            }
+            Err(error) => account.error = Some(error),
+        }
     }
 }
 
 pub struct Account {
     name: String,
+    source: Arc<dyn Source>,
     reading: Option<Reading>,
     error: Option<ReadError>,
     refreshing: bool,
     next_refresh: Timestamp,
-    requests: Sender<()>,
-    results: Receiver<Result<Reading, ReadError>>,
 }
 
 /// The limits of one account at one moment.
@@ -90,71 +140,14 @@ struct Reading {
 }
 
 impl Account {
-    fn start(
-        name: String,
-        source: Box<dyn Source>,
-        on_result: Arc<dyn Fn() + Send + Sync>,
-    ) -> Self {
-        let (requests, incoming_requests) = mpsc::channel();
-        let (outgoing_results, results) = mpsc::channel();
-        thread::spawn(move || {
-            for () in incoming_requests {
-                let result = source.read().map(|limits| Reading {
-                    limits,
-                    taken_at: Timestamp::now(),
-                });
-                if outgoing_results.send(result).is_err() {
-                    break;
-                }
-                on_result();
-            }
-        });
-
-        let mut account = Self {
+    fn new(name: String, source: Arc<dyn Source>) -> Self {
+        Self {
             name,
+            source,
             reading: None,
             error: None,
             refreshing: false,
-            next_refresh: Timestamp::MAX,
-            requests,
-            results,
-        };
-        account.refresh();
-        account
-    }
-
-    fn update(&mut self, now: Timestamp, refresh_interval: SignedDuration) {
-        if let Ok(result) = self.results.try_recv() {
-            self.finish(result, now + refresh_interval);
-        }
-        if now >= self.next_refresh {
-            self.refresh();
-        }
-    }
-
-    fn wait(&mut self, refresh_interval: SignedDuration) {
-        if self.refreshing
-            && let Ok(result) = self.results.recv()
-        {
-            self.finish(result, Timestamp::now() + refresh_interval);
-        }
-    }
-
-    fn finish(&mut self, result: Result<Reading, ReadError>, next_refresh: Timestamp) {
-        self.refreshing = false;
-        self.next_refresh = next_refresh;
-        match result {
-            Ok(reading) => {
-                self.reading = Some(reading);
-                self.error = None;
-            }
-            Err(error) => self.error = Some(error),
-        }
-    }
-
-    fn refresh(&mut self) {
-        if !self.refreshing {
-            self.refreshing = self.requests.send(()).is_ok();
+            next_refresh: Timestamp::MIN,
         }
     }
 
@@ -198,46 +191,34 @@ impl Account {
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::VecDeque, sync::Mutex};
+
+    use async_trait::async_trait;
+
     use super::*;
 
     const INTERVAL: SignedDuration = SignedDuration::from_mins(5);
 
+    type Answer = Result<Vec<Limit>, ReadError>;
+
     /// Answers each reading with the next scripted result.
-    struct Script(Receiver<Result<Vec<Limit>, ReadError>>);
+    struct Script(Mutex<VecDeque<Answer>>);
 
+    #[async_trait]
     impl Source for Script {
-        fn read(&self) -> Result<Vec<Limit>, ReadError> {
-            self.0.recv().unwrap()
+        async fn read(&self) -> Answer {
+            self.0
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("an unexpected reading")
         }
     }
 
-    struct Fixture {
-        account: Account,
-        answers: Sender<Result<Vec<Limit>, ReadError>>,
-        results: Receiver<()>,
-    }
-
-    impl Fixture {
-        fn new() -> Self {
-            let (answers, script) = mpsc::channel();
-            let (on_result, results) = mpsc::channel();
-            let account = Account::start(
-                "Test".to_owned(),
-                Box::new(Script(script)),
-                Arc::new(move || on_result.send(()).unwrap()),
-            );
-            Self {
-                account,
-                answers,
-                results,
-            }
-        }
-
-        fn answer(&mut self, answer: Result<Vec<Limit>, ReadError>, now: Timestamp) {
-            self.answers.send(answer).unwrap();
-            self.results.recv().unwrap();
-            self.account.update(now, INTERVAL);
-        }
+    fn monitor<const N: usize>(answers: [Answer; N]) -> Monitor {
+        let source = Script(Mutex::new(answers.into()));
+        let account = Account::new("Test".to_owned(), Arc::new(source));
+        Monitor::with_accounts(vec![account], INTERVAL)
     }
 
     fn limits() -> Vec<Limit> {
@@ -252,72 +233,55 @@ mod tests {
         ReadError::Unavailable("offline".to_owned())
     }
 
-    #[test]
-    fn refreshes_when_due() {
-        let mut fixture = Fixture::new();
-        let now = Timestamp::now();
-        assert!(fixture.account.is_refreshing());
+    #[tokio::test]
+    async fn refreshes_when_due() {
+        let mut monitor = monitor([Ok(limits()), Err(offline())]);
+        assert!(monitor.accounts[0].is_refreshing());
+        monitor.update().await;
+        assert!(!monitor.accounts[0].is_refreshing());
+        assert_eq!(monitor.accounts[0].limits(), limits());
 
-        fixture.answer(Ok(limits()), now);
-        assert!(!fixture.account.is_refreshing());
-        assert_eq!(fixture.account.limits(), limits());
+        let next_refresh = monitor.accounts[0].next_refresh;
+        monitor.refresh_due(next_refresh - SignedDuration::from_secs(1));
+        assert!(!monitor.accounts[0].is_refreshing());
 
-        fixture.account.update(now + INTERVAL / 2, INTERVAL);
-        assert!(!fixture.account.is_refreshing());
-        fixture.account.update(now + INTERVAL, INTERVAL);
-        assert!(fixture.account.is_refreshing());
+        monitor.accounts[0].next_refresh = Timestamp::now();
+        monitor.update().await;
+        assert!(monitor.accounts[0].is_refreshing());
     }
 
-    #[test]
-    fn keeps_the_last_reading_after_a_failure() {
-        let mut fixture = Fixture::new();
-        fixture.answer(Ok(limits()), Timestamp::now());
-        fixture.account.refresh();
-        fixture.answer(Err(offline()), Timestamp::now());
+    #[tokio::test]
+    async fn keeps_the_last_reading_after_a_failure() {
+        let mut monitor = monitor([Ok(limits()), Err(offline())]);
+        monitor.wait().await;
+        monitor.refresh();
+        monitor.wait().await;
 
-        let account = &fixture.account;
+        let account = &monitor.accounts[0];
         let later = account.reading.as_ref().unwrap().taken_at + SignedDuration::from_mins(7);
         assert_eq!(account.limits(), limits());
         assert!(account.error().is_some());
         assert_eq!(account.status(later), "stale, from 7m ago: offline");
     }
 
-    #[test]
-    fn recovers_from_a_failure() {
-        let mut fixture = Fixture::new();
-        fixture.answer(Err(offline()), Timestamp::now());
-        assert_eq!(fixture.account.status(Timestamp::now()), "offline");
+    #[tokio::test]
+    async fn recovers_from_a_failure() {
+        let mut monitor = monitor([Err(offline()), Ok(limits())]);
+        monitor.wait().await;
+        assert_eq!(monitor.accounts[0].status(Timestamp::now()), "offline");
 
-        fixture.account.refresh();
-        fixture.answer(Ok(limits()), Timestamp::now());
-        assert!(fixture.account.error().is_none());
-        assert_eq!(fixture.account.limits(), limits());
+        monitor.refresh();
+        monitor.wait().await;
+        assert!(monitor.accounts[0].error().is_none());
+        assert_eq!(monitor.accounts[0].limits(), limits());
     }
 
-    #[test]
-    fn waits_for_a_reading_in_progress() {
-        let mut fixture = Fixture::new();
-        fixture.answers.send(Ok(limits())).unwrap();
-        fixture.account.wait(INTERVAL);
-        assert_eq!(fixture.account.limits(), limits());
-
-        // Returns at once when there is nothing to wait for.
-        fixture.account.wait(INTERVAL);
-    }
-
-    #[test]
-    fn ignores_refreshes_while_reading() {
-        let mut fixture = Fixture::new();
-        fixture.account.refresh();
-        fixture.answer(Ok(limits()), Timestamp::now());
-
-        // A second request would have made the account read again.
-        fixture.answers.send(Ok(Vec::new())).unwrap();
-        assert!(
-            fixture
-                .results
-                .recv_timeout(std::time::Duration::from_millis(50))
-                .is_err()
-        );
+    #[tokio::test]
+    async fn ignores_refreshes_while_reading() {
+        // A second reading would find no answer and panic.
+        let mut monitor = monitor([Ok(limits())]);
+        monitor.refresh();
+        monitor.wait().await;
+        assert_eq!(monitor.accounts[0].limits(), limits());
     }
 }

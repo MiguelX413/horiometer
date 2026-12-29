@@ -1,8 +1,10 @@
-use std::{collections::BTreeMap, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, path::PathBuf};
 
+use async_trait::async_trait;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::process::Command;
 
 use crate::{
     Limit, cli,
@@ -18,8 +20,9 @@ pub struct CodexCli {
     pub config_dir: Option<PathBuf>,
 }
 
+#[async_trait]
 impl Source for CodexCli {
-    fn read(&self) -> Result<Vec<Limit>, ReadError> {
+    async fn read(&self) -> Result<Vec<Limit>, ReadError> {
         let mut command = Command::new(&self.command);
         command.arg("app-server");
         if let Some(dir) = &self.config_dir {
@@ -33,7 +36,8 @@ impl Source for CodexCli {
         ];
         let answer = cli::ask(command, &requests, cli::TIMEOUT, |message| {
             message["id"] == REQUEST_ID
-        })?;
+        })
+        .await?;
         parse(answer)
     }
 }

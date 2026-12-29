@@ -1,13 +1,16 @@
 use std::{io, time::Duration};
 
+use async_trait::async_trait;
+
 use crate::Limit;
 
 /// A way to read one account's limits, such as a command-line tool or a web API.
-pub trait Source: Send {
-    /// Reads the account's current limits, blocking until they arrive.
+#[async_trait]
+pub trait Source: Send + Sync {
+    /// Reads the account's current limits.
     ///
     /// Having no limits to report is an error.
-    fn read(&self) -> Result<Vec<Limit>, ReadError>;
+    async fn read(&self) -> Result<Vec<Limit>, ReadError>;
 }
 
 #[derive(Debug, thiserror::Error)]

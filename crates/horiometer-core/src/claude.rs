@@ -1,8 +1,10 @@
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 
+use async_trait::async_trait;
 use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::process::Command;
 
 use crate::{
     Limit, cli,
@@ -19,8 +21,9 @@ pub struct ClaudeCli {
     pub config_dir: Option<PathBuf>,
 }
 
+#[async_trait]
 impl Source for ClaudeCli {
-    fn read(&self) -> Result<Vec<Limit>, ReadError> {
+    async fn read(&self) -> Result<Vec<Limit>, ReadError> {
         let mut command = Command::new(&self.command);
         command.args([
             "--print",
@@ -42,7 +45,8 @@ impl Source for ClaudeCli {
         });
         let answer = cli::ask(command, &[request], cli::TIMEOUT, |message| {
             message["response"]["request_id"] == REQUEST_ID
-        })?;
+        })
+        .await?;
         parse(answer)
     }
 }

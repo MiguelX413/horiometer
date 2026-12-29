@@ -1,5 +1,5 @@
 [package]
-name = "horiometer-tui"
+name = "horiometer"
 description = "Terminal monitor for AI usage limits"
 version.workspace = true
 edition.workspace = true

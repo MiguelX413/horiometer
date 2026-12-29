@@ -488,6 +488,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "horiometer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "horiometer-core",
+ "jiff",
+ "ratatui",
+]
+
+[[package]]
 name = "horiometer-core"
 version = "0.1.0"
 dependencies = [
@@ -502,16 +512,6 @@ dependencies = [
 [[package]]
 name = "horiometer-gui"
 version = "0.1.0"
-
-[[package]]
-name = "horiometer-tui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "horiometer-core",
- "jiff",
- "ratatui",
-]
 
 [[package]]
 name = "ident_case"

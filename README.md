@@ -3,7 +3,7 @@ A monitor for AI usage limits, written in Rust.
 
 ## Usage
 ```sh
-cargo run --release -p horiometer-tui
+cargo run --release -p horiometer
 ```
 
 Accounts refresh every five minutes, or when you press `r`. If a refresh fails, the

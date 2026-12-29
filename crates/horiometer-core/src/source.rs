@@ -14,7 +14,7 @@ pub trait Source: Send {
 pub enum ReadError {
     #[error("could not run `{program}`: {error}")]
     Spawn { program: String, error: io::Error },
-    #[error("`{program}` stopped before answering")]
+    #[error("`{program}` stopped before answering; run it in a terminal to see why")]
     Stopped { program: String },
     #[error("`{program}` did not answer within {} seconds", .timeout.as_secs())]
     TimedOut { program: String, timeout: Duration },

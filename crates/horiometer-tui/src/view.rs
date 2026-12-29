@@ -1,0 +1,111 @@
+use horiometer_core::{Account, Level, Limit};
+use jiff::Timestamp;
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout},
+    style::{Color, Stylize},
+    text::Line,
+    widgets::{Paragraph, Wrap},
+};
+
+/// Draws every account, starting `scroll` lines down.
+///
+/// Lowers `scroll` if it is past the last line.
+pub fn draw(frame: &mut Frame, accounts: &[Account], scroll: &mut u16, now: Timestamp) {
+    let [body, footer] =
+        Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
+
+    let lines: Vec<_> = accounts
+        .iter()
+        .flat_map(|account| account_lines(account, now))
+        .collect();
+    let last_line = lines.len().saturating_sub(1);
+    *scroll = (*scroll).min(last_line.try_into().unwrap_or(u16::MAX));
+
+    let accounts = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((*scroll, 0));
+    frame.render_widget(accounts, body);
+    frame.render_widget(Line::from("r refresh  ↑↓ scroll  q quit").dim(), footer);
+}
+
+fn account_lines(account: &Account, now: Timestamp) -> Vec<Line<'_>> {
+    let mut status = account.status(now);
+    if account.is_refreshing() {
+        status.push('…');
+    }
+    let status = if account.has_failed() {
+        status.yellow()
+    } else {
+        status.dim()
+    };
+
+    let limits = account.limits();
+    let label_width = limits
+        .iter()
+        .map(|limit| limit.label.chars().count())
+        .max()
+        .unwrap_or_default();
+
+    let mut lines = vec![Line::from(account.name().bold()), Line::from(status)];
+    lines.extend(limits.iter().map(|limit| {
+        let line = limit_line(limit, label_width, now);
+        if account.has_failed() {
+            line.dim()
+        } else {
+            line
+        }
+    }));
+    lines.push(Line::default());
+    lines
+}
+
+fn limit_line(limit: &Limit, label_width: usize, now: Timestamp) -> Line<'_> {
+    let color = match limit.level() {
+        Level::Normal => Color::Green,
+        Level::High => Color::Yellow,
+        Level::Critical => Color::Red,
+    };
+    Line::from_iter([
+        format!("  {:label_width$}  ", limit.label).into(),
+        bar(limit.used_percent).fg(color),
+        format!(" {:3.0}%  {}", limit.used_percent, limit.reset_text(now)).into(),
+    ])
+}
+
+/// Draws one cell for each 5%.
+fn bar(percent: f32) -> String {
+    (5..=100u8)
+        .step_by(5)
+        .map(|mark| if percent >= mark.into() { '█' } else { '░' })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::SignedDuration;
+
+    use super::*;
+
+    #[test]
+    fn shows_usage_and_reset() {
+        let now = Timestamp::UNIX_EPOCH;
+        let limit = Limit {
+            label: "weekly".to_owned(),
+            used_percent: 31.0,
+            resets_at: Some(now + SignedDuration::from_hours(30)),
+        };
+        assert_eq!(
+            limit_line(&limit, 8, now).to_string(),
+            "  weekly    ██████░░░░░░░░░░░░░░  31%  resets in 1d 6h"
+        );
+    }
+
+    #[test]
+    fn fills_the_bar_only_at_the_limit() {
+        assert_eq!(bar(0.0), "░".repeat(20));
+        assert_eq!(bar(99.9), "█".repeat(19) + "░");
+        assert_eq!(bar(100.0), "█".repeat(20));
+        assert_eq!(bar(120.0), "█".repeat(20));
+    }
+}

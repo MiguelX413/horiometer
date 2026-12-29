@@ -1,6 +1,14 @@
 # horiometer
 A monitor for AI usage limits, written in Rust.
 
+## Usage
+```sh
+cargo run --release -p horiometer-tui
+```
+
+Accounts refresh every five minutes, or when you press `r`. If a refresh fails, the
+last values stay on screen and are marked as stale.
+
 ## Configuration
 Without a configuration file, horiometer watches the default logins of the
 [Codex](https://github.com/openai/codex) and

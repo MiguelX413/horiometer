@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow = "1"
+horiometer-core.workspace = true
+jiff.workspace = true
+ratatui = "0.30"
 
 [lints]
 workspace = true

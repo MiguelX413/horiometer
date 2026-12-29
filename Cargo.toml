@@ -8,5 +8,9 @@ edition = "2024"
 license = "AGPL-3.0-only"
 repository = "https://github.com/MiguelX413/horiometer"
 
+[workspace.dependencies]
+horiometer-core = { path = "crates/horiometer-core" }
+jiff = "1.1"
+
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }

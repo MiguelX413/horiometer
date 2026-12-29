@@ -72,3 +72,10 @@ refresh_minutes = 5      # the default
 ignore = ["codex-cli"]   # do not detect this tool
 detect = false           # do not detect any tool
 ```
+
+## Development
+CI has no accounts to read, so run the live test by hand after updating a tool:
+
+```sh
+cargo test -- --ignored
+```

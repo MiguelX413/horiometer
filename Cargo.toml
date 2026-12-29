@@ -1,0 +1,8 @@
+[package]
+name = "horiometer"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+repository = "https://github.com/MiguelX413/horiometer"
+
+[dependencies]

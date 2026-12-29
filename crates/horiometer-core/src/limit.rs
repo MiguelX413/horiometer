@@ -11,26 +11,7 @@ pub struct Limit {
     pub resets_at: Option<Timestamp>,
 }
 
-/// How close a limit is to running out.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Level {
-    Normal,
-    /// At least 70% used.
-    High,
-    /// At least 90% used.
-    Critical,
-}
-
 impl Limit {
-    #[must_use]
-    pub fn level(&self) -> Level {
-        match self.used_percent {
-            90.0.. => Level::Critical,
-            70.0.. => Level::High,
-            _ => Level::Normal,
-        }
-    }
-
     /// Describes when the limit resets, such as "resets in 2h 13m (17:40)".
     ///
     /// The clock time is in the time zone of `now`, with the weekday if it is on

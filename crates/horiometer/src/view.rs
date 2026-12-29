@@ -1,4 +1,4 @@
-use horiometer_core::{Account, Level, Limit};
+use horiometer_core::{Account, Limit};
 use jiff::ZonedDateTime;
 use ratatui::{
     Frame,
@@ -61,16 +61,23 @@ fn account_lines<'a>(account: &'a Account, now: &ZonedDateTime) -> Vec<Line<'a>>
 }
 
 fn limit_line(limit: &Limit, label_width: usize, now: &ZonedDateTime) -> Line<'static> {
-    let color = match limit.level() {
-        Level::Normal => Color::Green,
-        Level::High => Color::Yellow,
-        Level::Critical => Color::Red,
-    };
     Line::from_iter([
         format!("  {:label_width$}  ", limit.label).into(),
-        bar(limit.used_percent).fg(color),
+        bar(limit.used_percent).fg(color(limit.used_percent)),
         format!(" {:3.0}%  {}", limit.used_percent, limit.reset_text(now)).into(),
     ])
+}
+
+/// Picks a new color at each milestone.
+fn color(percent: f32) -> Color {
+    match percent {
+        100.0.. => Color::Magenta,
+        90.0.. => Color::Red,
+        75.0.. => Color::Yellow,
+        50.0.. => Color::Green,
+        25.0.. => Color::Cyan,
+        _ => Color::Blue,
+    }
 }
 
 /// Draws one cell for each 5%.
@@ -99,6 +106,23 @@ mod tests {
             limit_line(&limit, 8, &now).to_string(),
             "  weekly    ██████░░░░░░░░░░░░░░  31%  resets in 1d 6h (Fri 06:00)"
         );
+    }
+
+    #[test]
+    fn changes_color_at_each_milestone() {
+        let cases = [
+            (0.0, Color::Blue),
+            (24.9, Color::Blue),
+            (25.0, Color::Cyan),
+            (50.0, Color::Green),
+            (75.0, Color::Yellow),
+            (90.0, Color::Red),
+            (99.9, Color::Red),
+            (100.0, Color::Magenta),
+        ];
+        for (percent, expected) in cases {
+            assert_eq!(color(percent), expected, "at {percent}%");
+        }
     }
 
     #[test]

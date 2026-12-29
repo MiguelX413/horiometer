@@ -10,6 +10,8 @@ horiometer
 Accounts refresh every five minutes, when a limit resets, or when you press `r`. If a
 refresh fails, the last values stay on screen and are marked as stale.
 
+Bars change color at 25%, 50%, 75%, 90%, and 100% used.
+
 `horiometer --once` prints the limits and exits:
 
 ```console

@@ -7,10 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 eframe = "0.38"
 horiometer-core.workspace = true
 jiff.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
 
 [lints]
 workspace = true

@@ -3,131 +3,132 @@
 // Without this, Windows opens a console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::time::Duration;
+#[cfg(target_os = "linux")]
+mod session;
+mod tray;
+mod window;
 
-use eframe::{
-    NativeOptions,
-    egui::{
-        CentralPanel, Color32, Context, Grid, ProgressBar, RichText, ScrollArea, Ui,
-        ViewportBuilder,
-    },
+use std::{error::Error, time::Duration};
+
+use clap::Parser;
+use eframe::egui::Color32;
+use horiometer_core::{Config, ConfigError, Monitor};
+use tokio::{
+    runtime, select,
+    sync::mpsc::{self, UnboundedReceiver},
+    time,
 };
-use horiometer_core::{Account, Config, ConfigError, Limit, Monitor};
-use jiff::ZonedDateTime;
-use tokio::runtime::{self, Runtime};
+
+use crate::tray::Tray;
 
 /// How often to update the countdowns.
 const TICK: Duration = Duration::from_secs(1);
 
-fn main() -> eframe::Result {
-    let options = NativeOptions {
-        viewport: ViewportBuilder::default().with_inner_size([520.0, 320.0]),
-        ..NativeOptions::default()
-    };
-    eframe::run_native(
-        "horiometer",
-        options,
-        Box::new(|_| Ok(Box::new(App::new()?))),
-    )
+/// Shows how much of your AI usage limits is spent and when they reset.
+#[derive(Parser)]
+#[command(version)]
+struct Args {
+    /// Start in the system tray, without opening the window
+    #[arg(long)]
+    hidden: bool,
+}
+
+/// A request from outside the window.
+enum Action {
+    Open,
+    Refresh,
+    Quit,
 }
 
 struct App {
-    /// Reads the accounts in the background.
-    runtime: Runtime,
     monitor: Result<Monitor, ConfigError>,
+    /// `None` if there is nothing to monitor or the desktop has no tray.
+    tray: Option<Tray>,
+    actions: UnboundedReceiver<Action>,
+    quitting: bool,
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args = Args::parse();
+    // The window runs on this thread, so readings need another.
+    let runtime = runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let _guard = runtime.enter();
+    let (sender, actions) = mpsc::unbounded_channel();
+
+    #[cfg(target_os = "linux")]
+    let session = match runtime.block_on(session::connect(sender.clone())) {
+        Ok(session) => Some(session),
+        Err(zbus::Error::NameTaken) => {
+            if !args.hidden {
+                runtime.block_on(session::open_running())?;
+            }
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("no tray icon: {error}");
+            None
+        }
+    };
+    let has_tray = || {
+        #[cfg(target_os = "linux")]
+        return session
+            .as_ref()
+            .is_some_and(|session| runtime.block_on(session::has_tray(session)));
+        #[cfg(not(target_os = "linux"))]
+        false
+    };
+
+    let monitor = Config::load().and_then(|config| Monitor::start(&config));
+    let tray = if monitor.is_ok() && has_tray() {
+        Some(Tray::new(sender)?)
+    } else {
+        None
+    };
+    let mut app = App {
+        monitor,
+        tray,
+        actions,
+        quitting: false,
+    };
+
+    if !args.hidden || app.tray.is_none() {
+        window::run(&mut app)?;
+    }
+    // Wayland cannot hide a window, so each one is closed and later replaced.
+    while !app.quitting && app.tray.is_some() && has_tray() {
+        runtime.block_on(app.wait_in_tray());
+        if !app.quitting {
+            window::run(&mut app)?;
+        }
+    }
+    Ok(())
 }
 
 impl App {
-    fn new() -> std::io::Result<Self> {
-        let runtime = runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()?;
-        let monitor = {
-            let _guard = runtime.enter();
-            Config::load().and_then(|config| Monitor::start(&config))
+    /// Keeps the tray icon current until the user opens the window or quits.
+    async fn wait_in_tray(&mut self) {
+        let (Ok(monitor), Some(tray)) = (&mut self.monitor, &mut self.tray) else {
+            return;
         };
-        Ok(Self { runtime, monitor })
-    }
-}
-
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if let Ok(monitor) = &mut self.monitor {
-            let _guard = self.runtime.enter();
-            monitor.poll();
-            ctx.request_repaint_after(TICK);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        CentralPanel::default().show(ui, |ui| match &mut self.monitor {
-            Ok(monitor) => {
-                if ui.button("Refresh").clicked() {
-                    let _guard = self.runtime.enter();
-                    monitor.refresh();
-                }
-                ui.separator();
-                show_accounts(ui, monitor.accounts());
+        loop {
+            tray.update(monitor.accounts());
+            select! {
+                Some(action) = self.actions.recv() => match action {
+                    Action::Open => return,
+                    Action::Refresh => monitor.refresh(),
+                    Action::Quit => {
+                        self.quitting = true;
+                        return;
+                    }
+                },
+                () = monitor.update() => {}
+                () = time::sleep(TICK) => {}
             }
-            Err(error) => {
-                ui.label(error.to_string());
-            }
-        });
+        }
     }
-}
-
-fn show_accounts(ui: &mut Ui, accounts: &[Account]) {
-    let now = ZonedDateTime::now();
-    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        for (index, account) in accounts.iter().enumerate() {
-            // Two accounts may share a name, but not a widget ID.
-            ui.push_id(index, |ui| show_account(ui, account, &now));
-            ui.add_space(12.0);
-        }
-    });
-}
-
-fn show_account(ui: &mut Ui, account: &Account, now: &ZonedDateTime) {
-    ui.horizontal(|ui| {
-        ui.heading(account.name());
-        if account.is_refreshing() {
-            ui.spinner();
-        }
-    });
-
-    let has_failed = account.error().is_some();
-    let status = RichText::new(account.status(now.timestamp()));
-    ui.label(if has_failed {
-        status.color(ui.visuals().warn_fg_color)
-    } else {
-        status.weak()
-    });
-
-    ui.scope(|ui| {
-        if has_failed {
-            ui.set_opacity(0.5);
-        }
-        Grid::new("limits").show(ui, |ui| {
-            for limit in account.limits() {
-                show_limit(ui, limit, now);
-                ui.end_row();
-            }
-        });
-    });
-}
-
-fn show_limit(ui: &mut Ui, limit: &Limit, now: &ZonedDateTime) {
-    ui.label(&limit.label);
-    ui.add(
-        ProgressBar::new(limit.used_percent / 100.0)
-            .desired_width(160.0)
-            // Fully round ends would make a nearly empty bar look fuller.
-            .corner_radius(2.0)
-            .fill(color(limit.used_percent)),
-    );
-    ui.label(format!("{:.0}%", limit.used_percent));
-    ui.label(limit.reset_text(now));
 }
 
 /// Picks a new color at each milestone, like the terminal program.

@@ -3,6 +3,7 @@
 // Without this, Windows opens a console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod notify;
 #[cfg_attr(target_os = "linux", path = "session/linux.rs")]
 #[cfg_attr(not(target_os = "linux"), path = "session/other.rs")]
 mod session;
@@ -20,7 +21,7 @@ use tokio::{
     time,
 };
 
-use crate::{session::Session, tray::Tray};
+use crate::{notify::Notifier, session::Session, tray::Tray};
 
 /// How often to update the countdowns.
 const TICK: Duration = Duration::from_secs(1);
@@ -51,6 +52,7 @@ struct App {
     monitor: Result<Monitor, ConfigError>,
     /// `None` if there is nothing to monitor or the desktop has no tray.
     tray: Option<Tray>,
+    notifier: Notifier,
     actions: UnboundedReceiver<Action>,
     action_sender: UnboundedSender<Action>,
     quitting: bool,
@@ -85,9 +87,14 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
             .is_some_and(|session| runtime.block_on(session.has_tray()))
     };
 
+    let config = Config::load();
+    let notify_at = config
+        .as_ref()
+        .map_or_else(|_| Vec::new(), |config| config.notify_at.clone());
     let mut app = App {
-        monitor: Config::load().and_then(|config| Monitor::start(&config)),
+        monitor: config.and_then(|config| Monitor::start(&config)),
         tray: None,
+        notifier: Notifier::new(notify_at, action_sender.clone()),
         actions,
         action_sender,
         quitting: false,
@@ -127,6 +134,7 @@ impl App {
         };
         loop {
             tray.update(monitor.accounts());
+            self.notifier.update(monitor.accounts());
             select! {
                 Some(action) = self.actions.recv() => match action {
                     Action::Open => return,

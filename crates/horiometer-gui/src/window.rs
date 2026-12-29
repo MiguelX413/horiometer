@@ -97,6 +97,7 @@ impl eframe::App for Window<'_> {
 
         if let Ok(monitor) = &mut self.app.monitor {
             monitor.poll();
+            self.app.notifier.update(monitor.accounts());
             if let Some(tray) = &mut self.app.tray {
                 tray.update(monitor.accounts());
             }

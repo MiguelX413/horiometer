@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::{claude::ClaudeCli, codex::CodexCli, source::Source};
 
@@ -13,6 +13,10 @@ use crate::{claude::ClaudeCli, codex::CodexCli, source::Source};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub refresh_minutes: NonZeroU16,
+    /// The percentages of a limit at which to notify the user. If there are none,
+    /// there are no notifications at all.
+    #[serde(deserialize_with = "percentages")]
+    pub notify_at: Vec<u8>,
     /// Whether to watch the default login of each installed tool.
     pub detect: bool,
     /// Tools that `detect` skips.
@@ -124,6 +128,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             refresh_minutes: const { NonZeroU16::new(5).unwrap() },
+            notify_at: vec![25, 50, 75, 90, 100],
             detect: true,
             ignore: Vec::new(),
             accounts: Vec::new(),
@@ -154,6 +159,18 @@ impl AccountConfig {
     }
 }
 
+fn percentages<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let percentages = Vec::deserialize(deserializer)?;
+    if percentages
+        .iter()
+        .all(|percent| (1..=100).contains(percent))
+    {
+        Ok(percentages)
+    } else {
+        Err(D::Error::custom("percentages must be from 1 to 100"))
+    }
+}
+
 /// Replaces a leading `~` with the user's home directory.
 fn expand_home(path: &Path) -> PathBuf {
     match (path.strip_prefix("~"), dirs::home_dir()) {
@@ -171,6 +188,7 @@ mod tests {
         let config: Config = toml::from_str(
             r#"
             refresh_minutes = 10
+            notify_at = [80, 95]
 
             [[accounts]]
             name = "Work"
@@ -181,6 +199,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(config.refresh_minutes.get(), 10);
+        assert_eq!(config.notify_at, [80, 95]);
         assert_eq!(
             config.accounts,
             [AccountConfig {
@@ -221,6 +240,8 @@ mod tests {
         for text in [
             "refresh_minutes = 0",
             "refresh_seconds = 30",
+            "notify_at = [0]",
+            "notify_at = [50, 101]",
             "ignore = [\"codex\"]",
             "[[accounts]]\nname = \"Work\"\nsource = \"unknown\"",
             "[[accounts]]\nname = \"Work\"\nsource = \"codex-cli\"\nhome = \"/\"",

@@ -19,6 +19,10 @@ leaves the icon running, unless the desktop has no tray; GNOME needs the
 `horiometer-gui --hidden` starts without the window. Only one copy runs at a time, so
 starting it again opens the window of the first.
 
+It also notifies you when a limit reaches 25%, 50%, 75%, 90%, or 100%, and when a
+used-up limit resets. Click a notification to open the window. To choose other
+percentages, set `notify_at` in the [configuration](#configuration).
+
 Bars change color at 25%, 50%, 75%, 90%, and 100% used.
 
 `horiometer --once` prints the limits and exits:
@@ -78,6 +82,7 @@ These settings go above the first `[[accounts]]`:
 
 ```toml
 refresh_minutes = 5      # the default
+notify_at = [80, 95]     # notify at these percentages; [] turns notifications off
 ignore = ["codex-cli"]   # do not detect this tool
 detect = false           # do not detect any tool
 ```

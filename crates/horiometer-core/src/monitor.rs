@@ -8,7 +8,7 @@ use tokio::{
 };
 
 use crate::{
-    Config, Limit,
+    Config, ConfigError, Limit,
     limit::format_duration,
     source::{ReadError, Source},
 };
@@ -33,18 +33,25 @@ pub struct Monitor {
 impl Monitor {
     /// Starts reading every detected or configured account.
     ///
+    /// # Errors
+    ///
+    /// Returns an error if there are no accounts.
+    ///
     /// # Panics
     ///
     /// Panics if called outside a Tokio runtime.
-    #[must_use]
-    pub fn start(config: &Config) -> Self {
-        let accounts = config
+    pub fn start(config: &Config) -> Result<Self, ConfigError> {
+        let accounts: Vec<_> = config
             .all_accounts()
             .into_iter()
             .map(|account| Account::new(account.name.clone(), account.source()))
             .collect();
+        if accounts.is_empty() {
+            let path = Config::path().unwrap_or_else(|| "horiometer/config.toml".into());
+            return Err(ConfigError::NoAccounts { path });
+        }
         let refresh_interval = SignedDuration::from_mins(config.refresh_minutes.get().into());
-        Self::with_accounts(accounts, refresh_interval)
+        Ok(Self::with_accounts(accounts, refresh_interval))
     }
 
     fn with_accounts(accounts: Vec<Account>, refresh_interval: SignedDuration) -> Self {
@@ -87,6 +94,20 @@ impl Monitor {
                 self.refresh_due(Timestamp::now());
             }
         }
+    }
+
+    /// Handles finished readings and starts those that are due, without waiting.
+    ///
+    /// This is [`update`](Self::update) for programs whose main loop is not async.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called outside a Tokio runtime.
+    pub fn poll(&mut self) {
+        while let Some(reading) = self.readings.try_join_next() {
+            self.finish(reading);
+        }
+        self.refresh_due(Timestamp::now());
     }
 
     /// Waits for every reading in progress to finish.
@@ -266,6 +287,22 @@ mod tests {
 
         monitor.accounts[0].next_refresh = Timestamp::now();
         monitor.update().await;
+        assert!(monitor.accounts[0].is_refreshing());
+    }
+
+    #[tokio::test]
+    async fn polls_without_waiting() {
+        let mut monitor = monitor([Ok(limits()), Err(offline())]);
+        monitor.poll();
+        assert!(monitor.accounts[0].is_refreshing());
+
+        // Lets the reading run.
+        tokio::task::yield_now().await;
+        monitor.poll();
+        assert_eq!(monitor.accounts[0].limits(), limits());
+
+        monitor.accounts[0].next_refresh = Timestamp::now();
+        monitor.poll();
         assert!(monitor.accounts[0].is_refreshing());
     }
 

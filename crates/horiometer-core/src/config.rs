@@ -66,6 +66,11 @@ pub enum ConfigError {
         path: PathBuf,
         error: toml::de::Error,
     },
+    #[error(
+        "no accounts to watch; install a supported tool or add accounts to {}",
+        .path.display()
+    )]
+    NoAccounts { path: PathBuf },
 }
 
 impl Config {

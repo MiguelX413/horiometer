@@ -5,7 +5,6 @@ mod view;
 
 use std::{io, process::ExitCode, time::Duration};
 
-use anyhow::{Context, bail};
 use clap::Parser;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers};
 use horiometer_core::{Config, Monitor};
@@ -35,15 +34,7 @@ struct Args {
 async fn main() -> anyhow::Result<ExitCode> {
     let args = Args::parse();
     let config = Config::load()?;
-    let mut monitor = Monitor::start(&config);
-
-    if monitor.accounts().is_empty() {
-        let path = Config::path().context("this user has no configuration directory")?;
-        bail!(
-            "no accounts to watch; install a supported tool or add accounts to {}",
-            path.display()
-        );
-    }
+    let mut monitor = Monitor::start(&config)?;
 
     if !(args.once || args.tsv) {
         let result = run(ratatui::init(), monitor).await;

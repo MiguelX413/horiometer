@@ -8,10 +8,9 @@ use horiometer_core::{Config, Monitor};
 #[tokio::test]
 #[ignore = "needs an installed tool that is logged in to a plan"]
 async fn reads_detected_accounts() {
-    let mut monitor = Monitor::start(&Config::default());
+    let mut monitor = Monitor::start(&Config::default()).unwrap();
     monitor.wait().await;
 
-    assert!(!monitor.accounts().is_empty(), "no tools are installed");
     for account in monitor.accounts() {
         let name = account.name();
         if let Some(error) = account.error() {

@@ -2,12 +2,14 @@
 A monitor for AI usage limits, written in Rust.
 
 ## Usage
+`horiometer` runs in a terminal, and `horiometer-gui` opens a window:
+
 ```sh
 cargo install --path crates/horiometer
-horiometer
+cargo install --path crates/horiometer-gui
 ```
 
-Accounts refresh every five minutes, when a limit resets, or when you press `r`. If a
+Both refresh accounts every five minutes, when a limit resets, and on request. If a
 refresh fails, the last values stay on screen and are marked as stale.
 
 Bars change color at 25%, 50%, 75%, 90%, and 100% used.

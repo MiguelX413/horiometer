@@ -1,0 +1,7 @@
+# The audit workflow opens an issue for each finding, so leave out crates that are
+# only unmaintained or yanked.
+[advisories]
+informational_warnings = ["unsound"]
+
+[yanked]
+enabled = false

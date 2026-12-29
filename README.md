@@ -7,8 +7,8 @@ cargo install --path crates/horiometer
 horiometer
 ```
 
-Accounts refresh every five minutes, or when you press `r`. If a refresh fails, the
-last values stay on screen and are marked as stale.
+Accounts refresh every five minutes, when a limit resets, or when you press `r`. If a
+refresh fails, the last values stay on screen and are marked as stale.
 
 `horiometer --once` prints the limits and exits:
 

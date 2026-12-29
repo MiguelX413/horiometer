@@ -13,6 +13,10 @@ use crate::{
     source::{ReadError, Source},
 };
 
+/// How long after a reset to read the account, since providers may need a moment to
+/// apply it.
+const RESET_DELAY: SignedDuration = SignedDuration::from_secs(5);
+
 /// The index of an account and the result of reading it.
 type IndexedResult = (usize, Result<Reading, ReadError>);
 
@@ -113,7 +117,6 @@ impl Monitor {
         let (index, result) = reading.expect("readings do not panic");
         let account = &mut self.accounts[index];
         account.refreshing = false;
-        account.next_refresh = Timestamp::now() + self.refresh_interval;
         match result {
             Ok(reading) => {
                 account.reading = Some(reading);
@@ -121,6 +124,7 @@ impl Monitor {
             }
             Err(error) => account.error = Some(error),
         }
+        account.schedule_refresh(Timestamp::now(), self.refresh_interval);
     }
 }
 
@@ -149,6 +153,21 @@ impl Account {
             refreshing: false,
             next_refresh: Timestamp::MIN,
         }
+    }
+
+    /// Schedules the next reading after `interval`, or sooner if a limit resets
+    /// before then.
+    ///
+    /// Resets in the past do not count. Otherwise, a provider that keeps reporting
+    /// an old reset would be asked again without pause.
+    fn schedule_refresh(&mut self, now: Timestamp, interval: SignedDuration) {
+        self.next_refresh = self
+            .limits()
+            .iter()
+            .filter_map(|limit| limit.resets_at)
+            .filter(|&reset| reset > now)
+            .map(|reset| reset + RESET_DELAY)
+            .fold(now + interval, Timestamp::min);
     }
 
     #[must_use]
@@ -248,6 +267,25 @@ mod tests {
         monitor.accounts[0].next_refresh = Timestamp::now();
         monitor.update().await;
         assert!(monitor.accounts[0].is_refreshing());
+    }
+
+    #[tokio::test]
+    async fn refreshes_after_a_reset() {
+        let mut monitor = monitor([Ok(limits())]);
+        monitor.wait().await;
+        let account = &mut monitor.accounts[0];
+        let now = Timestamp::now();
+        let minute = SignedDuration::from_mins(1);
+
+        for (resets_at, expected) in [
+            (now + minute, now + minute + RESET_DELAY),
+            (now + INTERVAL * 2, now + INTERVAL),
+            (now - minute, now + INTERVAL),
+        ] {
+            account.reading.as_mut().unwrap().limits[0].resets_at = Some(resets_at);
+            account.schedule_refresh(now, INTERVAL);
+            assert_eq!(account.next_refresh, expected);
+        }
     }
 
     #[tokio::test]

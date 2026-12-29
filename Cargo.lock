@@ -3,5 +3,13 @@
 version = 4
 
 [[package]]
-name = "horiometer"
+name = "horiometer-core"
+version = "0.1.0"
+
+[[package]]
+name = "horiometer-gui"
+version = "0.1.0"
+
+[[package]]
+name = "horiometer-tui"
 version = "0.1.0"

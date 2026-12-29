@@ -9,7 +9,7 @@ use anyhow::{Context, bail};
 use clap::Parser;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyModifiers};
 use horiometer_core::{Config, Monitor};
-use jiff::Timestamp;
+use jiff::ZonedDateTime;
 use ratatui::DefaultTerminal;
 use tokio::{select, time};
 use tokio_stream::StreamExt;
@@ -57,7 +57,7 @@ async fn main() -> anyhow::Result<ExitCode> {
     if args.tsv {
         print::tsv(io::stdout().lock(), &limits)?;
     } else {
-        print::table(io::stdout().lock(), &limits, Timestamp::now())?;
+        print::table(io::stdout().lock(), &limits, &ZonedDateTime::now())?;
     }
     Ok(report_errors(&monitor))
 }
@@ -78,9 +78,8 @@ async fn run(mut terminal: DefaultTerminal, mut monitor: Monitor) -> io::Result<
     let mut events = EventStream::new();
     let mut scroll = 0;
     loop {
-        terminal.draw(|frame| {
-            view::draw(frame, monitor.accounts(), &mut scroll, Timestamp::now());
-        })?;
+        let now = ZonedDateTime::now();
+        terminal.draw(|frame| view::draw(frame, monitor.accounts(), &mut scroll, &now))?;
 
         let event = select! {
             event = events.next() => event,

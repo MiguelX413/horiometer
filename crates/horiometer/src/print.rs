@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use horiometer_core::{Account, Limit};
-use jiff::Timestamp;
+use jiff::ZonedDateTime;
 
 /// Pairs every limit with the name of its account.
 pub fn limits(accounts: &[Account]) -> Vec<(&str, &Limit)> {
@@ -13,7 +13,11 @@ pub fn limits(accounts: &[Account]) -> Vec<(&str, &Limit)> {
         .collect()
 }
 
-pub fn table(mut out: impl Write, limits: &[(&str, &Limit)], now: Timestamp) -> io::Result<()> {
+pub fn table(
+    mut out: impl Write,
+    limits: &[(&str, &Limit)],
+    now: &ZonedDateTime,
+) -> io::Result<()> {
     let name_width = limits.iter().map(|(name, _)| width(name)).max();
     let label_width = limits.iter().map(|(_, limit)| width(&limit.label)).max();
     let (name_width, label_width) = (name_width.unwrap_or(0), label_width.unwrap_or(0));
@@ -57,7 +61,7 @@ fn tsv_field(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
     use super::*;
 
@@ -79,10 +83,11 @@ mod tests {
         let [first, second] = &samples();
         let limits = [("Work", first), ("Me", second)];
         let mut out = Vec::new();
-        table(&mut out, &limits, Timestamp::UNIX_EPOCH).unwrap();
+        let now = Timestamp::UNIX_EPOCH.to_zoned_datetime(TimeZone::UTC);
+        table(&mut out, &limits, &now).unwrap();
         assert_eq!(
             String::from_utf8(out).unwrap(),
-            "Work  5-hour             100%  resets in 1h 30m\n\
+            "Work  5-hour             100%  resets in 1h 30m (01:30)\n\
              Me    Some Model weekly    7%  no reset time\n"
         );
     }

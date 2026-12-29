@@ -1,4 +1,4 @@
-use jiff::{SignedDuration, Timestamp};
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 
 /// How much of one usage limit has been spent.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,16 +31,27 @@ impl Limit {
         }
     }
 
-    /// Describes when the limit resets, such as "resets in 2h 13m".
+    /// Describes when the limit resets, such as "resets in 2h 13m (17:40)".
+    ///
+    /// The clock time is in the time zone of `now`, with the weekday if it is on
+    /// another day.
     #[must_use]
-    pub fn reset_text(&self, now: Timestamp) -> String {
-        match self.resets_at {
-            Some(reset) if reset > now => {
-                format!("resets in {}", format_duration(reset.duration_since(now)))
-            }
-            Some(_) => "reset due".to_owned(),
-            None => "no reset time".to_owned(),
+    pub fn reset_text(&self, now: &ZonedDateTime) -> String {
+        let Some(reset) = self.resets_at else {
+            return "no reset time".to_owned();
+        };
+        let time_left = reset.duration_since(now.timestamp());
+        if !time_left.is_positive() {
+            return "reset due".to_owned();
         }
+        let reset = reset.to_zoned_datetime(now.time_zone().clone());
+        let format = if reset.date() == now.date() {
+            "%H:%M"
+        } else {
+            "%a %H:%M"
+        };
+        let time_left = format_duration(time_left);
+        format!("resets in {time_left} ({})", reset.strftime(format))
     }
 }
 
@@ -92,11 +103,18 @@ mod tests {
             used_percent: 10.0,
             resets_at,
         };
-        let now = Timestamp::UNIX_EPOCH;
-        let later = now + SignedDuration::from_mins(90);
+        // A Tuesday evening, two hours behind UTC.
+        let now: ZonedDateTime = "2026-12-29T22:00-02:00[-02:00]".parse().unwrap();
+        let after = |minutes| Some(now.timestamp() + SignedDuration::from_mins(minutes));
 
-        assert_eq!(limit(Some(later)).reset_text(now), "resets in 1h 30m");
-        assert_eq!(limit(Some(now)).reset_text(now), "reset due");
-        assert_eq!(limit(None).reset_text(now), "no reset time");
+        let cases = [
+            (after(90), "resets in 1h 30m (23:30)"),
+            (after(150), "resets in 2h 30m (Wed 00:30)"),
+            (after(0), "reset due"),
+            (None, "no reset time"),
+        ];
+        for (resets_at, expected) in cases {
+            assert_eq!(limit(resets_at).reset_text(&now), expected);
+        }
     }
 }

@@ -14,10 +14,10 @@ refresh fails, the last values stay on screen and are marked as stale.
 
 ```console
 $ horiometer --once
-ChatGPT  5-hour  100%  resets in 1h 11m
-ChatGPT  weekly   31%  resets in 6d 15h
-Claude   5-hour   28%  resets in 2h 44m
-Claude   weekly    3%  resets in 1d 8h
+ChatGPT  5-hour  100%  resets in 1h 11m (01:37)
+ChatGPT  weekly   31%  resets in 6d 15h (Mon 15:33)
+Claude   5-hour   28%  resets in 2h 44m (03:10)
+Claude   weekly    3%  resets in 1d 8h (Wed 09:00)
 ```
 
 Every run asks the providers again, so give `watch` a long interval, such as

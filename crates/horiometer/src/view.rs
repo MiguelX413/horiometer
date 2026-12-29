@@ -1,5 +1,5 @@
 use horiometer_core::{Account, Level, Limit};
-use jiff::Timestamp;
+use jiff::ZonedDateTime;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout},
@@ -11,7 +11,7 @@ use ratatui::{
 /// Draws every account, starting `scroll` lines down.
 ///
 /// Lowers `scroll` if it is past the last line.
-pub fn draw(frame: &mut Frame, accounts: &[Account], scroll: &mut u16, now: Timestamp) {
+pub fn draw(frame: &mut Frame, accounts: &[Account], scroll: &mut u16, now: &ZonedDateTime) {
     let [body, footer] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(frame.area());
 
@@ -29,8 +29,8 @@ pub fn draw(frame: &mut Frame, accounts: &[Account], scroll: &mut u16, now: Time
     frame.render_widget(Line::from("r refresh  ↑↓ scroll  q quit").dim(), footer);
 }
 
-fn account_lines(account: &Account, now: Timestamp) -> Vec<Line<'_>> {
-    let mut status = account.status(now);
+fn account_lines<'a>(account: &'a Account, now: &ZonedDateTime) -> Vec<Line<'a>> {
+    let mut status = account.status(now.timestamp());
     if account.is_refreshing() {
         status.push('…');
     }
@@ -60,7 +60,7 @@ fn account_lines(account: &Account, now: Timestamp) -> Vec<Line<'_>> {
     lines
 }
 
-fn limit_line(limit: &Limit, label_width: usize, now: Timestamp) -> Line<'_> {
+fn limit_line(limit: &Limit, label_width: usize, now: &ZonedDateTime) -> Line<'static> {
     let color = match limit.level() {
         Level::Normal => Color::Green,
         Level::High => Color::Yellow,
@@ -83,21 +83,21 @@ fn bar(percent: f32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use jiff::SignedDuration;
+    use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 
     use super::*;
 
     #[test]
     fn shows_usage_and_reset() {
-        let now = Timestamp::UNIX_EPOCH;
+        let now = Timestamp::UNIX_EPOCH.to_zoned_datetime(TimeZone::UTC);
         let limit = Limit {
             label: "weekly".to_owned(),
             used_percent: 31.0,
-            resets_at: Some(now + SignedDuration::from_hours(30)),
+            resets_at: Some(now.timestamp() + SignedDuration::from_hours(30)),
         };
         assert_eq!(
-            limit_line(&limit, 8, now).to_string(),
-            "  weekly    ██████░░░░░░░░░░░░░░  31%  resets in 1d 6h"
+            limit_line(&limit, 8, &now).to_string(),
+            "  weekly    ██████░░░░░░░░░░░░░░  31%  resets in 1d 6h (Fri 06:00)"
         );
     }
 

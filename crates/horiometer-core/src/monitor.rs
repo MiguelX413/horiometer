@@ -16,7 +16,7 @@ use crate::{
 /// The index of an account and the result of reading it.
 type IndexedResult = (usize, Result<Reading, ReadError>);
 
-/// Keeps the readings of every configured account up to date.
+/// Keeps the readings of every account up to date.
 ///
 /// Accounts are read concurrently, so a slow one does not delay the others.
 pub struct Monitor {
@@ -27,7 +27,7 @@ pub struct Monitor {
 }
 
 impl Monitor {
-    /// Starts reading every account in `config`.
+    /// Starts reading every detected or configured account.
     ///
     /// # Panics
     ///
@@ -35,8 +35,8 @@ impl Monitor {
     #[must_use]
     pub fn start(config: &Config) -> Self {
         let accounts = config
-            .accounts
-            .iter()
+            .all_accounts()
+            .into_iter()
             .map(|account| Account::new(account.name.clone(), account.source()))
             .collect();
         let refresh_interval = SignedDuration::from_mins(config.refresh_minutes.get().into());

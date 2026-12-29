@@ -37,21 +37,15 @@ If an account cannot be read, both print its error to standard error, still prin
 the other accounts, and exit with status 1.
 
 ## Configuration
-Without a configuration file, horiometer watches the default logins of the
-[Codex](https://github.com/openai/codex) and
-[Claude Code](https://github.com/anthropics/claude-code) command-line tools.
+horiometer finds the [Codex](https://github.com/openai/codex) and
+[Claude Code](https://github.com/anthropics/claude-code) command-line tools on your
+`PATH` and shows the account each one is logged in to.
 
-To change that, create `horiometer/config.toml` in your configuration directory:
-`~/.config` on Linux, `~/Library/Application Support` on macOS, or `%APPDATA%` on
-Windows.
+To add other accounts, create `horiometer/config.toml` in your configuration
+directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, or
+`%APPDATA%` on Windows.
 
 ```toml
-refresh_minutes = 5
-
-[[accounts]]
-name = "Personal"
-source = "claude-cli"
-
 [[accounts]]
 name = "Work"
 source = "codex-cli"
@@ -66,7 +60,13 @@ mkdir ~/.codex-work
 CODEX_HOME=~/.codex-work codex login
 ```
 
-Claude Code uses `CLAUDE_CONFIG_DIR` instead of `CODEX_HOME`.
+Claude Code uses `CLAUDE_CONFIG_DIR` instead of `CODEX_HOME`. If a tool is not on your
+`PATH`, set `command` to its location.
 
-If a tool is not on your `PATH`, set `command` to its location. On Windows, a tool
-installed with npm also needs its extension, such as `command = "codex.cmd"`.
+These settings go above the first `[[accounts]]`:
+
+```toml
+refresh_minutes = 5      # the default
+ignore = ["codex-cli"]   # do not detect this tool
+detect = false           # do not detect any tool
+```

@@ -1,6 +1,6 @@
 //! The system tray icon and its menu.
 
-use std::{f32::consts::TAU, sync::Arc};
+use std::{error::Error, f32::consts::TAU, sync::Arc};
 
 use eframe::egui::Color32;
 use horiometer_core::Account;
@@ -27,7 +27,7 @@ pub struct Tray {
 
 impl Tray {
     /// Shows the icon and sends what the user picks to `actions`.
-    pub fn new(actions: UnboundedSender<Action>) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(actions: UnboundedSender<Action>) -> Result<Self, Box<dyn Error + Send + Sync>> {
         let menu = Menu::with_items(&[
             &PredefinedMenuItem::separator(),
             &MenuItem::with_id("open", "Open", true, None),
@@ -38,6 +38,7 @@ impl Tray {
         let icon = TrayIconBuilder::new()
             .with_id("horiometer")
             .with_title("horiometer")
+            .with_tooltip("horiometer")
             .with_icon(to_icon(&pixels))
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false)

@@ -12,9 +12,9 @@ cargo install --path crates/horiometer-gui
 Both refresh accounts every five minutes, when a limit resets, and on request. If a
 refresh fails, the last values stay on screen and are marked as stale.
 
-On Linux, `horiometer-gui` also has a tray icon, which shows the most-used limit and
-turns gray if a reading is stale or missing. Its menu lists every limit. Closing the
-window leaves the icon running, unless the desktop has no tray; GNOME needs the
+`horiometer-gui` also has a tray icon, which shows the most-used limit and turns gray
+if a reading is stale or missing. Its menu lists every limit. Closing the window
+leaves the icon running, unless the desktop has no tray; GNOME needs the
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 `horiometer-gui --hidden` starts without the window. Only one copy runs at a time, so
 starting it again opens the window of the first.

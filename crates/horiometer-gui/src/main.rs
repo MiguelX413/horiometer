@@ -3,7 +3,8 @@
 // Without this, Windows opens a console window next to the app.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-#[cfg(target_os = "linux")]
+#[cfg_attr(target_os = "linux", path = "session/linux.rs")]
+#[cfg_attr(not(target_os = "linux"), path = "session/other.rs")]
 mod session;
 mod tray;
 mod window;
@@ -15,14 +16,20 @@ use eframe::egui::Color32;
 use horiometer_core::{Config, ConfigError, Monitor};
 use tokio::{
     runtime, select,
-    sync::mpsc::{self, UnboundedReceiver},
+    sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
     time,
 };
 
-use crate::tray::Tray;
+use crate::{session::Session, tray::Tray};
 
 /// How often to update the countdowns.
 const TICK: Duration = Duration::from_secs(1);
+
+/// Whether closing the window hides it.
+///
+/// Wayland cannot hide a window, so on Linux each one is closed and later replaced.
+/// Elsewhere, the tray icon needs the window's event loop to keep running.
+const HIDES_WINDOW: bool = cfg!(not(target_os = "linux"));
 
 /// Shows how much of your AI usage limits is spent and when they reset.
 #[derive(Parser)]
@@ -45,10 +52,11 @@ struct App {
     /// `None` if there is nothing to monitor or the desktop has no tray.
     tray: Option<Tray>,
     actions: UnboundedReceiver<Action>,
+    action_sender: UnboundedSender<Action>,
     quitting: bool,
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let args = Args::parse();
     // The window runs on this thread, so readings need another.
     let runtime = runtime::Builder::new_multi_thread()
@@ -56,14 +64,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
-    let (sender, actions) = mpsc::unbounded_channel();
+    let (action_sender, actions) = mpsc::unbounded_channel();
 
-    #[cfg(target_os = "linux")]
-    let session = match runtime.block_on(session::connect(sender.clone())) {
-        Ok(session) => Some(session),
-        Err(zbus::Error::NameTaken) => {
+    let session = match runtime.block_on(Session::join(action_sender.clone())) {
+        Ok(Some(session)) => Some(session),
+        Ok(None) => {
             if !args.hidden {
-                runtime.block_on(session::open_running())?;
+                runtime.block_on(Session::open_running())?;
             }
             return Ok(());
         }
@@ -73,41 +80,46 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let has_tray = || {
-        #[cfg(target_os = "linux")]
-        return session
+        session
             .as_ref()
-            .is_some_and(|session| runtime.block_on(session::has_tray(session)));
-        #[cfg(not(target_os = "linux"))]
-        false
+            .is_some_and(|session| runtime.block_on(session.has_tray()))
     };
 
-    let monitor = Config::load().and_then(|config| Monitor::start(&config));
-    let tray = if monitor.is_ok() && has_tray() {
-        Some(Tray::new(sender)?)
-    } else {
-        None
-    };
     let mut app = App {
-        monitor,
-        tray,
+        monitor: Config::load().and_then(|config| Monitor::start(&config)),
+        tray: None,
         actions,
+        action_sender,
         quitting: false,
     };
+    let uses_tray = app.monitor.is_ok() && has_tray();
+    let starts_hidden = args.hidden && uses_tray;
 
-    if !args.hidden || app.tray.is_none() {
-        window::run(&mut app)?;
+    if HIDES_WINDOW {
+        window::run(&mut app, starts_hidden, uses_tray)?;
+        return Ok(());
     }
-    // Wayland cannot hide a window, so each one is closed and later replaced.
-    while !app.quitting && app.tray.is_some() && has_tray() {
+    if uses_tray {
+        app.add_tray()?;
+    }
+    if !starts_hidden {
+        window::run(&mut app, false, false)?;
+    }
+    while !app.quitting && uses_tray && has_tray() {
         runtime.block_on(app.wait_in_tray());
         if !app.quitting {
-            window::run(&mut app)?;
+            window::run(&mut app, false, false)?;
         }
     }
     Ok(())
 }
 
 impl App {
+    fn add_tray(&mut self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.tray = Some(Tray::new(self.action_sender.clone())?);
+        Ok(())
+    }
+
     /// Keeps the tray icon current until the user opens the window or quits.
     async fn wait_in_tray(&mut self) {
         let (Ok(monitor), Some(tray)) = (&mut self.monitor, &mut self.tray) else {

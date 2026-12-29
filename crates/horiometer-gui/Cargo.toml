@@ -17,5 +17,9 @@ tray-icon = { version = "0.29", default-features = false, features = ["ksni"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "6", default-features = false, features = ["proxy", "service", "tokio"] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+interprocess = { version = "2.4", features = ["tokio"] }
+tokio = { workspace = true, features = ["io-util"] }
+
 [lints]
 workspace = true

@@ -1,6 +1,7 @@
 //! The window's contents.
 
 use std::{
+    mem,
     sync::Arc,
     task::{self, Poll, Wake, Waker},
 };
@@ -15,10 +16,13 @@ use eframe::{
 use horiometer_core::{Account, Limit};
 use jiff::ZonedDateTime;
 
-use crate::{Action, App, TICK, color};
+use crate::{Action, App, HIDES_WINDOW, TICK, color};
 
-/// Opens the window and returns once it is closed.
-pub fn run(app: &mut App) -> eframe::Result {
+/// Runs the window until it closes.
+///
+/// `adds_tray` adds the tray icon first, since macOS allows that only once the event
+/// loop runs.
+pub fn run(app: &mut App, starts_hidden: bool, adds_tray: bool) -> eframe::Result {
     let options = NativeOptions {
         viewport: ViewportBuilder::default().with_inner_size([520.0, 320.0]),
         ..NativeOptions::default()
@@ -27,8 +31,15 @@ pub fn run(app: &mut App) -> eframe::Result {
         "horiometer",
         options,
         Box::new(|context| {
+            if adds_tray {
+                app.add_tray()?;
+            }
             let waker = Arc::new(Redraw(context.egui_ctx.clone())).into();
-            Ok(Box::new(Window { app, waker }))
+            Ok(Box::new(Window {
+                app,
+                waker,
+                starts_hidden,
+            }))
         }),
     )
 }
@@ -36,6 +47,8 @@ pub fn run(app: &mut App) -> eframe::Result {
 struct Window<'a> {
     app: &'a mut App,
     waker: Waker,
+    /// Set until the window has been hidden at startup.
+    starts_hidden: bool,
 }
 
 /// Redraws the window when an action arrives.
@@ -49,12 +62,18 @@ impl Wake for Redraw {
 
 impl eframe::App for Window<'_> {
     fn logic(&mut self, ctx: &Context, _: &mut Frame) {
+        // eframe shows every window after its first frame, even with `with_visible(false)`.
+        if mem::take(&mut self.starts_hidden) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+
         let mut task = task::Context::from_waker(&self.waker);
         while let Poll::Ready(Some(action)) = self.app.actions.poll_recv(&mut task) {
             match action {
                 Action::Open => {
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
-                    // Wayland ignores the first command, but may show a notification.
+                    // Wayland cannot focus a window, but may show a notification.
                     ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
                         UserAttentionType::Informational,
                     ));
@@ -70,6 +89,12 @@ impl eframe::App for Window<'_> {
                 }
             }
         }
+        let is_closing = ctx.input(|input| input.viewport().close_requested());
+        if HIDES_WINDOW && is_closing && !self.app.quitting && self.app.tray.is_some() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        }
+
         if let Ok(monitor) = &mut self.app.monitor {
             monitor.poll();
             if let Some(tray) = &mut self.app.tray {

@@ -11,7 +11,26 @@ pub struct Limit {
     pub resets_at: Option<Timestamp>,
 }
 
+/// How close a limit is to running out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Level {
+    Normal,
+    /// At least 70% used.
+    High,
+    /// At least 90% used.
+    Critical,
+}
+
 impl Limit {
+    #[must_use]
+    pub fn level(&self) -> Level {
+        match self.used_percent {
+            90.0.. => Level::Critical,
+            70.0.. => Level::High,
+            _ => Level::Normal,
+        }
+    }
+
     /// Describes when the limit resets, such as "resets in 2h 13m".
     #[must_use]
     pub fn reset_text(&self, now: Timestamp) -> String {
@@ -28,7 +47,6 @@ impl Limit {
 /// Formats a duration with its two largest units, such as "3d 4h" or "2h 13m".
 ///
 /// Seconds appear only below one minute. Negative durations become "0s".
-#[must_use]
 pub fn format_duration(duration: SignedDuration) -> String {
     let seconds = duration.as_secs().max(0);
     let (days, hours, minutes) = (seconds / 86_400, seconds / 3_600 % 24, seconds / 60 % 60);

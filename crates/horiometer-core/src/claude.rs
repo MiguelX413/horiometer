@@ -4,13 +4,15 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Limit, ReadError, Source, cli};
+use crate::{
+    Limit, cli,
+    source::{ReadError, Source},
+};
 
 const REQUEST_ID: &str = "usage";
 
 /// Reads a Claude account's limits through Claude Code, without prompting a
 /// model.
-#[derive(Clone, Debug)]
 pub struct ClaudeCli {
     pub command: PathBuf,
     /// Overrides `CLAUDE_CONFIG_DIR`, which selects the login.

@@ -6,9 +6,7 @@ use crate::Limit;
 pub trait Source: Send {
     /// Reads the account's current limits, blocking until they arrive.
     ///
-    /// # Errors
-    ///
-    /// Returns an error if the source cannot be reached or reports no limits.
+    /// Having no limits to report is an error.
     fn read(&self) -> Result<Vec<Limit>, ReadError>;
 }
 

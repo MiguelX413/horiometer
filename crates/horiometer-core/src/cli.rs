@@ -10,7 +10,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::ReadError;
+use crate::source::ReadError;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 

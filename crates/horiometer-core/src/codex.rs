@@ -4,12 +4,14 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Limit, ReadError, Source, cli};
+use crate::{
+    Limit, cli,
+    source::{ReadError, Source},
+};
 
 const REQUEST_ID: u32 = 1;
 
 /// Reads a `ChatGPT` account's limits through the Codex CLI's app server.
-#[derive(Clone, Debug)]
 pub struct CodexCli {
     pub command: PathBuf,
     /// Overrides `CODEX_HOME`, which selects the login.
